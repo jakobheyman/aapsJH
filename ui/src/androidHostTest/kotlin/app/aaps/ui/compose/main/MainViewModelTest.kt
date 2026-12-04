@@ -16,10 +16,9 @@ import app.aaps.core.interfaces.clientcontrol.ActionProgress
 import app.aaps.core.interfaces.clientcontrol.ClientControlActionDispatcher
 import app.aaps.core.interfaces.clientcontrol.FailureReason
 import app.aaps.core.interfaces.configuration.Config
-import app.aaps.core.interfaces.configuration.InitProgress
+import app.aaps.core.interfaces.constraints.Constraint
 import app.aaps.core.interfaces.constraints.ConstraintsChecker
 import app.aaps.core.interfaces.db.PersistenceLayer
-import app.aaps.core.interfaces.iob.IobCobCalculator
 import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.UserEntryLogger
 import app.aaps.core.interfaces.overview.graph.OverviewDataCache
@@ -27,7 +26,6 @@ import app.aaps.core.interfaces.overview.graph.ProfileDisplayData
 import app.aaps.core.interfaces.overview.graph.RunningModeDisplayData
 import app.aaps.core.interfaces.overview.graph.TbrDisplayData
 import app.aaps.core.interfaces.overview.graph.TempTargetDisplayData
-import app.aaps.core.interfaces.plugin.ActivePlugin
 import app.aaps.core.interfaces.profile.ProfileFunction
 import app.aaps.core.interfaces.protection.ProtectionCheck
 import app.aaps.core.interfaces.protection.ProtectionResult
@@ -51,6 +49,7 @@ import app.aaps.core.keys.interfaces.Preferences
 import app.aaps.core.keys.interfaces.TextRef
 import app.aaps.core.keys.interfaces.VisibilityContext
 import app.aaps.core.objects.wizard.QuickWizard
+import app.aaps.ui.compose.overview.SmbState
 import app.aaps.ui.compose.quickLaunch.QuickLaunchAction
 import app.aaps.ui.compose.quickLaunch.QuickLaunchResolver
 import app.aaps.ui.compose.quickLaunch.QuickLaunchSerializer
@@ -62,6 +61,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -78,6 +78,7 @@ import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
@@ -86,7 +87,6 @@ import org.mockito.kotlin.whenever
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class MainViewModelTest {
 
-    @Mock private lateinit var activePlugin: ActivePlugin
     @Mock private lateinit var config: Config
     @Mock private lateinit var urlOpener: UrlOpener
     @Mock private lateinit var preferences: Preferences
@@ -94,9 +94,7 @@ internal class MainViewModelTest {
     @Mock private lateinit var rh: ResourceHelper
     @Mock private lateinit var dateUtil: DateUtil
     @Mock private lateinit var overviewDataCache: OverviewDataCache
-    @Mock private lateinit var iobCobCalculator: IobCobCalculator
     @Mock private lateinit var profileFunction: ProfileFunction
-    @Mock private lateinit var constraintChecker: ConstraintsChecker
     @Mock private lateinit var quickWizard: QuickWizard
     @Mock private lateinit var automation: Automation
     @Mock private lateinit var persistenceLayer: PersistenceLayer
@@ -116,6 +114,7 @@ internal class MainViewModelTest {
     @Mock private lateinit var visibilityContext: VisibilityContext
     @Mock private lateinit var eatReminder: EatReminder
     @Mock private lateinit var clientControlDispatcher: ClientControlActionDispatcher
+    @Mock private lateinit var constraintsChecker: ConstraintsChecker
 
     private lateinit var sut: MainViewModel
 
@@ -140,9 +139,8 @@ internal class MainViewModelTest {
         whenever(overviewDataCache.profileFlow).thenReturn(MutableStateFlow<ProfileDisplayData?>(null))
         whenever(overviewDataCache.runningModeFlow).thenReturn(MutableStateFlow<RunningModeDisplayData?>(null))
         whenever(overviewDataCache.tbrFlow).thenReturn(MutableStateFlow<TbrDisplayData?>(null))
+        // Folded into the toolbar's combine: a QuickWizard entry outside its time window is hidden.
         whenever(quickWizard.changes).thenReturn(MutableStateFlow(0))
-        // App init, also folded into chipStateFlow: the QuickWizard items are built once it completes.
-        whenever(config.initProgressFlow).thenReturn(MutableStateFlow(InitProgress(done = true)))
 
         // Active scene state and the scene catalog, read as fields (activeSceneState, sceneExpired.map,
         // activeSceneChainTargetName's combine).
@@ -164,13 +162,47 @@ internal class MainViewModelTest {
 
     /** The one place the constructor is called, so a test can re-stub a flow and build its own instance. */
     private fun buildSut() = MainViewModel(
-        activePlugin, config, urlOpener, preferences, fabricPrivacy, rh, dateUtil,
-        overviewDataCache, iobCobCalculator, profileFunction, constraintChecker, quickWizard,
+        config, urlOpener, preferences, fabricPrivacy, rh, dateUtil,
+        overviewDataCache, profileFunction, quickWizard,
         automation, persistenceLayer, aapsLogger, quickLaunchResolver, wizardExecutor,
         batchExecutor, uel, loop, protectionCheck, sceneActions, sceneChainTargetResolver,
         sceneStore, activeSceneManager, rxBus, nsClient, visibilityContext,
-        CoroutineScope(UnconfinedTestDispatcher()), eatReminder, clientControlDispatcher
+        CoroutineScope(UnconfinedTestDispatcher()), eatReminder, clientControlDispatcher, constraintsChecker
     )
+
+    /** SMB as the overview gets it, with SMB [inPreferences], allowed by the constraints or not, on a master or a client. */
+    private fun TestScope.smbStateFor(inPreferences: Boolean, allowed: Boolean, master: Boolean = true): SmbState {
+        whenever(preferences.observe(BooleanKey.ApsUseSmb)).thenReturn(MutableStateFlow(inPreferences))
+        whenever(config.APS).thenReturn(master)
+        whenever(rh.gs(any<TextRef>())).thenReturn("text")
+        val constraint = mock<Constraint<Boolean>>()
+        whenever(constraint.value()).thenReturn(allowed)
+        whenever { constraintsChecker.isSMBModeEnabled() }.thenReturn(constraint)
+        sut = buildSut()
+        backgroundScope.launch { sut.uiState.collect {} }
+        runCurrent()
+        return sut.uiState.value.smbState
+    }
+
+    @Test
+    fun `smb off in the preferences shows no triangle`() = runTest {
+        assertThat(smbStateFor(inPreferences = false, allowed = true)).isEqualTo(SmbState.OFF)
+    }
+
+    @Test
+    fun `smb on and allowed shows the filled triangle`() = runTest {
+        assertThat(smbStateFor(inPreferences = true, allowed = true)).isEqualTo(SmbState.ON)
+    }
+
+    @Test
+    fun `smb on but stopped by a constraint shows only the outline`() = runTest {
+        assertThat(smbStateFor(inPreferences = true, allowed = false)).isEqualTo(SmbState.BLOCKED)
+    }
+
+    @Test
+    fun `a client does not ask its own constraints, it does not loop`() = runTest {
+        assertThat(smbStateFor(inPreferences = true, allowed = false, master = false)).isEqualTo(SmbState.ON)
+    }
 
     @Test
     fun `eat reminder buttons go through the dispatcher and change the timer on the master`() = runTest {
@@ -207,7 +239,6 @@ internal class MainViewModelTest {
         // unknown, and the chip draws that as a question mark rather than claiming the loop is off.
         assertThat(state.runningMode).isNull()
         assertThat(state.tempTargetState).isEqualTo(TempTargetChipState.None)
-        assertThat(state.quickWizardItems).isEmpty()
     }
 
     @Test

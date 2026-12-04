@@ -4,7 +4,6 @@ import androidx.compose.runtime.Stable
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import app.aaps.core.data.iob.InMemoryGlucoseValue
 import app.aaps.core.data.model.ActiveSceneState
 import app.aaps.core.data.model.RM
 import app.aaps.core.data.model.SceneLifecycle
@@ -25,11 +24,9 @@ import app.aaps.core.interfaces.clientcontrol.ActionProgress
 import app.aaps.core.interfaces.clientcontrol.ClientControlActionDispatcher
 import app.aaps.core.interfaces.clientcontrol.isNotDeliveryError
 import app.aaps.core.interfaces.configuration.Config
-import app.aaps.core.interfaces.configuration.appInitializedFlow
 import app.aaps.core.interfaces.configuration.ExternalOptions
 import app.aaps.core.interfaces.constraints.ConstraintsChecker
 import app.aaps.core.interfaces.db.PersistenceLayer
-import app.aaps.core.interfaces.iob.IobCobCalculator
 import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.UserEntryLogger
 import app.aaps.core.interfaces.overview.graph.OverviewDataCache
@@ -39,12 +36,9 @@ import app.aaps.core.interfaces.overview.graph.TbrDisplayData
 import app.aaps.core.interfaces.overview.graph.TbrState
 import app.aaps.core.interfaces.overview.graph.TempTargetDisplayData
 import app.aaps.core.interfaces.overview.graph.TempTargetState
-import app.aaps.core.interfaces.plugin.ActivePlugin
-import app.aaps.core.interfaces.profile.Profile
 import app.aaps.core.interfaces.profile.ProfileFunction
 import app.aaps.core.interfaces.protection.ProtectionCheck
 import app.aaps.core.interfaces.protection.ProtectionResult
-import app.aaps.core.interfaces.pump.Pump
 import app.aaps.core.interfaces.queue.SmbPause
 import app.aaps.core.interfaces.resources.TextResolver
 import app.aaps.core.interfaces.rx.bus.RxBus
@@ -57,14 +51,12 @@ import app.aaps.core.interfaces.scenes.SceneStore
 import app.aaps.core.interfaces.sync.NsClient
 import app.aaps.core.interfaces.ui.UrlOpener
 import app.aaps.core.interfaces.utils.DateUtil
-import app.aaps.core.interfaces.utils.Round
 import app.aaps.core.interfaces.utils.fabric.FabricPrivacy
 import app.aaps.core.keys.BooleanKey
 import app.aaps.core.keys.StringNonKey
 import app.aaps.core.keys.interfaces.AppPlatform
 import app.aaps.core.keys.interfaces.Preferences
 import app.aaps.core.keys.interfaces.VisibilityContext
-import app.aaps.core.objects.constraints.ConstraintObject
 import app.aaps.core.objects.wizard.QuickWizard
 import app.aaps.core.objects.wizard.QuickWizardEntry
 import app.aaps.core.objects.wizard.QuickWizardMode
@@ -83,6 +75,7 @@ import app.aaps.core.ui.compose.navigation.icon
 import app.aaps.core.ui.extensions.toStringFull
 import app.aaps.ui.UiStrings
 import app.aaps.ui.compose.aboutDialog.AboutDialogData
+import app.aaps.ui.compose.overview.SmbState
 import app.aaps.ui.compose.quickLaunch.QuickLaunchAction
 import app.aaps.ui.compose.quickLaunch.QuickLaunchResolver
 import app.aaps.ui.compose.quickLaunch.QuickLaunchSerializer
@@ -120,7 +113,6 @@ import kotlin.time.TimeSource
 @Stable
 @Inject
 class MainViewModel(
-    private val activePlugin: ActivePlugin,
     val config: Config,
     private val urlOpener: UrlOpener,
     val preferences: Preferences,
@@ -128,9 +120,7 @@ class MainViewModel(
     private val rh: TextResolver,
     private val dateUtil: DateUtil,
     private val overviewDataCache: OverviewDataCache,
-    private val iobCobCalculator: IobCobCalculator,
     private val profileFunction: ProfileFunction,
-    private val constraintChecker: ConstraintsChecker,
     private val quickWizard: QuickWizard,
     private val automation: Automation,
     private val persistenceLayer: PersistenceLayer,
@@ -148,11 +138,12 @@ class MainViewModel(
     private val rxBus: RxBus,
     private val nsClient: NsClient,
     private val visibilityContext: VisibilityContext,
-    // Unqualified: @ApplicationScope is a javax qualifier and cannot appear in commonMain. The graph
-    // binds the same instance under both names.
+    // Unqualified: the graph binds the one application scope with and without @ApplicationScope
+    // (AppCoroutineBindings), so this is the same instance.
     private val appScope: CoroutineScope,
     private val eatReminder: EatReminder,
-    private val clientControlDispatcher: ClientControlActionDispatcher
+    private val clientControlDispatcher: ClientControlActionDispatcher,
+    private val constraintsChecker: ConstraintsChecker
 ) : ViewModel() {
 
     // Event-driven state (drawer, dialogs, simple-mode preference). Imperative .update{} calls
@@ -230,11 +221,7 @@ class MainViewModel(
         overviewDataCache.profileFlow,
         overviewDataCache.runningModeFlow,
         overviewDataCache.tbrFlow,
-        // Re-emit the latest tick whenever QuickWizard entries change (local edit or synced from the
-        // main phone) so the carousel rebuilds. changes is a StateFlow (initial 0) → never blocks.
-        // Also when app init completes: the QuickWizard items are built only after that, and must not
-        // wait for the next tick to appear.
-        combine(progressTicker, quickWizard.changes, config.appInitializedFlow) { now, _, _ -> now }
+        progressTicker
     ) { ttData, profileData, rmData, tbrData, now ->
         buildChipState(ttData, profileData, rmData, tbrData, now)
     }
@@ -251,7 +238,6 @@ class MainViewModel(
             isSimpleMode = ev.isSimpleMode,
             showAboutDialog = ev.showAboutDialog,
             showMaintenanceSheet = ev.showMaintenanceSheet,
-            showAuthFailedDialog = ev.showAuthFailedDialog,
             isProfileLoaded = chip.isProfileLoaded,
             profileName = chip.profileName,
             profilePsId = chip.profilePsId,
@@ -265,13 +251,26 @@ class MainViewModel(
             runningMode = chip.runningMode,
             runningModeText = chip.runningModeText,
             runningModeRemaining = chip.runningModeRemaining,
-            runningModeProgress = chip.runningModeProgress,
             runningModeRecordId = chip.runningModeRecordId,
             tbrState = chip.tbrState,
-            smbEnabled = ev.smbEnabled,
-            quickWizardItems = chip.quickWizardItems
+            tbrText = chip.tbrText,
+            tbrProgress = chip.tbrProgress,
+            smbState = smbState(ev.smbEnabled)
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MainUiState())
+
+    /**
+     * SMB as the overview shows it. On in the preferences is not enough: a constraint can stop it, for
+     * example an objective not reached yet, open loop or a pump without SMB, and then the triangle is only
+     * an outline. Asked again with every chip update, so also every 30 seconds. A client does not loop, so
+     * its own constraints say nothing about the master: there only the preference counts.
+     */
+    private suspend fun smbState(enabledInPreferences: Boolean): SmbState = when {
+        !enabledInPreferences                         -> SmbState.OFF
+        !config.APS                                   -> SmbState.ON
+        constraintsChecker.isSMBModeEnabled().value() -> SmbState.ON
+        else                                          -> SmbState.BLOCKED
+    }
 
     init {
         preferences.observe(BooleanKey.GeneralSimpleMode)
@@ -314,6 +313,11 @@ class MainViewModel(
         val tbrExpired = tbrData != null && tbrData.state != TbrState.NONE && tbrData.duration > 0
             && now >= tbrData.timestamp + tbrData.duration
         if (tbrExpired) overviewDataCache.refreshTbr()
+        val tbrRunning = tbrData != null && tbrData.state != TbrState.NONE && !tbrExpired
+        val tbrProgress = if (tbrRunning && tbrData.duration > 0) {
+            ((now - tbrData.timestamp).toFloat() / tbrData.duration.toFloat()).coerceIn(0f, 1f)
+        } else 0f
+        val tbrText = if (tbrRunning) tbrData.percent?.let { rh.gs(CoreUiStrings.formatPercent, it.toDouble()) } ?: "" else ""
 
         // TT progress and display text
         val ttProgress = if (ttIsFinite && !ttExpired) {
@@ -343,27 +347,15 @@ class MainViewModel(
             }
         } else ""
 
-        // Running mode progress and display text
-        val rmProgress = if (rmIsFinite && !rmExpired) {
-            val elapsed = now - rmData.timestamp
-            (elapsed.toFloat() / rmData.duration.toFloat()).coerceIn(0f, 1f)
-        } else 0f
-
+        // Running mode display text
         val rmIsTemporaryFinite = rmData != null && rmData.mode.mustBeTemporary() && rmIsFinite && !rmExpired
-        // Short remaining time shown on the (label-less) running mode chip, e.g. "30'".
+        // Short remaining time of a temporary mode, shown on its own at the top left of BG, e.g. "30'"
         val rmRemaining = if (rmIsTemporaryFinite) {
             dateUtil.untilString(rmData.timestamp + rmData.duration, rh, withParentheses = false)
         } else ""
 
-        val rmText = if (rmData != null) {
-            val modeName = getModeNameString(rmData.mode)
-            // Full text kept for the icon's content description (accessibility).
-            if (rmIsTemporaryFinite) {
-                rh.gs(InterfacesStrings.value_with_detail, modeName, rmRemaining)
-            } else {
-                modeName
-            }
-        } else rh.gs(CoreUiStrings.unknown)
+        // Only the name: the time left has a place of its own
+        val rmText = if (rmData != null) getModeNameString(rmData.mode) else rh.gs(CoreUiStrings.unknown)
 
         return ChipState(
             isProfileLoaded = profileData?.isLoaded ?: false,
@@ -380,117 +372,11 @@ class MainViewModel(
             runningMode = rmData?.mode,
             runningModeText = rmText,
             runningModeRemaining = rmRemaining,
-            runningModeProgress = rmProgress,
             runningModeRecordId = if (rmExpired) 0 else rmData?.recordId ?: 0,
             tbrState = if (tbrExpired) TbrState.NONE else tbrData?.state ?: TbrState.NONE,
-            quickWizardItems = computeQuickWizardItems(rmData?.mode)
+            tbrText = tbrText,
+            tbrProgress = tbrProgress
         )
-    }
-
-    private suspend fun computeQuickWizardItems(runningMode: RM.Mode?): List<QuickWizardItem> {
-        val activeEntries = quickWizard.list().filter { it.isActive() }
-        if (activeEntries.isEmpty()) return emptyList()
-        // Read and calculate nothing before app init completes; chipStateFlow rebuilds as soon as it has.
-        // Until then activePlugin.activeAPS is null, and a profile read now keeps that null: ProfileSealed
-        // takes the APS when it is built. Checking just before doCalc() was not enough, because the profile
-        // was read before that check, and it reached ProfileSealed's "APS not defined" guard (crash at start).
-        if (!config.appInitialized) return emptyList()
-
-        val lastBG = iobCobCalculator.ads.lastBg()
-        val profile = profileFunction.getProfile()
-        val profileName = profileFunction.getProfileName()
-        val pump = activePlugin.activePump
-
-        return activeEntries.map { entry ->
-            when (entry.mode()) {
-                QuickWizardMode.INSULIN -> computeInsulinItem(entry, pump, runningMode)
-                QuickWizardMode.CARBS   -> computeCarbsItem(entry)
-                QuickWizardMode.WIZARD  -> computeWizardItem(entry, lastBG, profile, profileName, pump, runningMode)
-            }
-        }
-    }
-
-    private fun computeInsulinItem(entry: QuickWizardEntry, pump: Pump, runningMode: RM.Mode?): QuickWizardItem {
-        val buttonText = entry.buttonText()
-        val guid = entry.guid()
-        val detail = rh.gs(InterfacesStrings.format_insulin_units, entry.insulin())
-
-        val disabledReason = when {
-            !pump.isInitialized()                    -> rh.gs(CoreUiStrings.pump_not_initialized_profile_not_set)
-            pump.isSuspended()                       -> rh.gs(InterfacesStrings.pumpsuspended)
-            runningMode == RM.Mode.DISCONNECTED_PUMP -> rh.gs(InterfacesStrings.pump_disconnected)
-            else                                     -> null
-        }
-        if (disabledReason != null)
-            return QuickWizardItem(guid = guid, buttonText = buttonText, mode = entry.mode().value, detail = detail, disabledReason = disabledReason)
-
-        val insulinAfterConstraints = constraintChecker.applyBolusConstraints(ConstraintObject(entry.insulin(), aapsLogger)).value()
-        if (Round.isMoreThanRounding(entry.insulin(), insulinAfterConstraints, pump.bolusStepSize(insulinAfterConstraints)))
-            return QuickWizardItem(guid = guid, buttonText = buttonText, mode = entry.mode().value, detail = detail, disabledReason = rh.gs(UiStrings.insulin_constraint_violation))
-
-        return QuickWizardItem(guid = guid, buttonText = buttonText, mode = entry.mode().value, detail = detail, isEnabled = true)
-    }
-
-    private fun computeCarbsItem(entry: QuickWizardEntry): QuickWizardItem {
-        val buttonText = entry.buttonText()
-        val guid = entry.guid()
-        val detail = rh.gs(InterfacesStrings.format_carbs, entry.carbs())
-
-        val carbsAfterConstraints = constraintChecker.applyCarbsConstraints(ConstraintObject(entry.carbs(), aapsLogger)).value()
-        if (carbsAfterConstraints != entry.carbs())
-            return QuickWizardItem(guid = guid, buttonText = buttonText, mode = entry.mode().value, detail = detail, disabledReason = rh.gs(UiStrings.carbs_constraint_violation))
-        // The eCarbs amount is stored in the preset, so the limit may have been lowered since it was entered.
-        val eCarbs = entry.eCarbsGrams()
-        if (constraintChecker.applyCarbsConstraints(ConstraintObject(eCarbs, aapsLogger)).value() != eCarbs)
-            return QuickWizardItem(guid = guid, buttonText = buttonText, mode = entry.mode().value, detail = detail, disabledReason = rh.gs(UiStrings.carbs_constraint_violation))
-
-        return QuickWizardItem(guid = guid, buttonText = buttonText, mode = entry.mode().value, detail = detail, isEnabled = true)
-    }
-
-    private suspend fun computeWizardItem(
-        entry: QuickWizardEntry,
-        lastBG: InMemoryGlucoseValue?,
-        profile: Profile?,
-        profileName: String,
-        pump: Pump,
-        runningMode: RM.Mode?
-    ): QuickWizardItem {
-        val buttonText = entry.buttonText()
-        val guid = entry.guid()
-
-        val globalReason = when {
-            // App init is checked in computeQuickWizardItems, before the profile is read.
-            lastBG == null                           -> rh.gs(CoreUiStrings.wizard_no_actual_bg)
-            profile == null                          -> rh.gs(CoreUiStrings.noprofile)
-            !pump.isInitialized()                    -> rh.gs(CoreUiStrings.pump_not_initialized_profile_not_set)
-            pump.isSuspended()                       -> rh.gs(InterfacesStrings.pumpsuspended)
-            runningMode == RM.Mode.DISCONNECTED_PUMP -> rh.gs(InterfacesStrings.pump_disconnected)
-            else                                     -> null
-        }
-        if (globalReason != null)
-            return QuickWizardItem(guid = guid, buttonText = buttonText, mode = entry.mode().value, disabledReason = globalReason)
-
-        val wizard = entry.doCalc(profile!!, profileName, lastBG!!)
-        if (wizard.calculatedTotalInsulin <= 0.0)
-            return QuickWizardItem(guid = guid, buttonText = buttonText, mode = entry.mode().value, disabledReason = rh.gs(UiStrings.wizard_no_insulin_required))
-
-        val detail = rh.gs(
-            CoreUiStrings.value_with_unit,
-            rh.gs(InterfacesStrings.format_carbs, entry.carbs()),
-            rh.gs(InterfacesStrings.format_insulin_units, wizard.calculatedTotalInsulin)
-        )
-
-        val carbsAfterConstraints = constraintChecker.applyCarbsConstraints(ConstraintObject(entry.carbs(), aapsLogger)).value()
-        if (carbsAfterConstraints != entry.carbs())
-            return QuickWizardItem(guid = guid, buttonText = buttonText, mode = entry.mode().value, detail = detail, disabledReason = rh.gs(UiStrings.carbs_constraint_violation))
-        // The eCarbs amount is stored in the preset, so the limit may have been lowered since it was entered.
-        val eCarbs = entry.eCarbsGrams()
-        if (constraintChecker.applyCarbsConstraints(ConstraintObject(eCarbs, aapsLogger)).value() != eCarbs)
-            return QuickWizardItem(guid = guid, buttonText = buttonText, mode = entry.mode().value, detail = detail, disabledReason = rh.gs(UiStrings.carbs_constraint_violation))
-        if (Round.isMoreThanRounding(wizard.calculatedTotalInsulin, wizard.insulinAfterConstraints, pump.bolusStepSize(wizard.insulinAfterConstraints)))
-            return QuickWizardItem(guid = guid, buttonText = buttonText, mode = entry.mode().value, detail = detail, disabledReason = rh.gs(UiStrings.insulin_constraint_violation))
-
-        return QuickWizardItem(guid = guid, buttonText = buttonText, mode = entry.mode().value, detail = detail, isEnabled = true)
     }
 
     /**
@@ -641,10 +527,6 @@ class MainViewModel(
 
     fun setShowMaintenanceSheet(show: Boolean) {
         _eventState.update { it.copy(showMaintenanceSheet = show) }
-    }
-
-    fun setShowAuthFailedDialog(show: Boolean) {
-        _eventState.update { it.copy(showAuthFailedDialog = show) }
     }
 
     // Build about dialog data
@@ -1034,8 +916,7 @@ private data class EventState(
     val isSimpleMode: Boolean = true,
     val smbEnabled: Boolean = false,
     val showAboutDialog: Boolean = false,
-    val showMaintenanceSheet: Boolean = false,
-    val showAuthFailedDialog: Boolean = false
+    val showMaintenanceSheet: Boolean = false
 )
 
 /**
@@ -1057,8 +938,8 @@ private data class ChipState(
     val runningMode: RM.Mode? = null,
     val runningModeText: String = "",
     val runningModeRemaining: String = "",
-    val runningModeProgress: Float = 0f,
     val runningModeRecordId: Long = 0,
     val tbrState: TbrState = TbrState.NONE,
-    val quickWizardItems: List<QuickWizardItem> = emptyList()
+    val tbrText: String = "",
+    val tbrProgress: Float = 0f
 )

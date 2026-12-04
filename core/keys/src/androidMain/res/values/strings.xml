@@ -270,33 +270,7 @@
     <!-- Formatted unit strings with value only -->
 
     <!-- Formatted unit strings with value and range -->
-    <string name="pref_title_language">Language</string>
     <string name="lang_default">System default</string>
-    <string name="lang_en">English</string>
-    <string name="lang_af">Afrikaans</string>
-    <string name="lang_bg">Bulgarian</string>
-    <string name="lang_cs">Czech</string>
-    <string name="lang_de">German</string>
-    <string name="lang_dk">Danish</string>
-    <string name="lang_fr">French</string>
-    <string name="lang_nl">Dutch</string>
-    <string name="lang_es">Spanish</string>
-    <string name="lang_el">Greek</string>
-    <string name="lang_ga">Irish</string>
-    <string name="lang_it">Italian</string>
-    <string name="lang_ko">Korean</string>
-    <string name="lang_lt">Lithuanian</string>
-    <string name="lang_nb">Norwegian</string>
-    <string name="lang_pl">Polish</string>
-    <string name="lang_pt">Portuguese</string>
-    <string name="lang_pt_br">Portuguese, Brazilian</string>
-    <string name="lang_ro">Romanian</string>
-    <string name="lang_ru">Russian</string>
-    <string name="lang_sk">Slovak</string>
-    <string name="lang_sv">Swedish</string>
-    <string name="lang_tr">Turkish</string>
-    <string name="lang_zh_tw">Chinese, Traditional</string>
-    <string name="lang_zh_cn">Chinese, Simplified</string>
     <string name="pref_title_patient_name">Instance name</string>
     <string name="pref_summary_patient_name">Name of the person using this phone. It tells this AAPS instance apart in reports and sync.</string>
 
@@ -364,16 +338,17 @@
 
     <!-- DoubleKey: Safety preferences -->
     <string name="pref_title_max_bolus">Maximum bolus</string>
+    <string name="treatmentssafety_maxbolus_summary">The selected Patient age limits this value. A higher value here has no effect.</string>
 
     <!-- DoubleKey: APS preferences -->
     <string name="pref_title_max_basal">Maximum basal rate</string>
-    <string name="openapsma_max_basal_summary">This value is called max basal in OpenAPS context</string>
+    <string name="openapsma_max_basal_summary">This value is called max basal in OpenAPS context\nThe selected Patient age limits this value. A higher value here has no effect.</string>
     <string name="pref_title_smb_min_basal">Min Basal [U/h]</string>
     <string name="openapssmb_min_basal_summary">Minimum basal value (0-1 U/h)</string>
     <string name="pref_title_smb_max_iob">Max IOB for SMB</string>
-    <string name="openapssmb_max_iob_summary">This value is called Max IOB in OpenAPS context\nOpenAPS will not add more insulin if current IOB is greater than this value. Value is affected by patient type too.</string>
+    <string name="openapssmb_max_iob_summary">This value is called Max IOB in OpenAPS context\nOpenAPS will not add more insulin if current IOB is greater than this value.\nThe selected Patient age limits this value. A higher value here has no effect.</string>
     <string name="pref_title_ama_max_iob">Max IOB for AMA</string>
-    <string name="openapsma_max_iob_summary">This value is called Max IOB in OpenAPS context\nThis is maximal insulin in [U] APS can deliver at once. Value is affected by patient type too.</string>
+    <string name="openapsma_max_iob_summary">This value is called Max IOB in OpenAPS context\nThis is maximal insulin in [U] APS can deliver at once.\nThe selected Patient age limits this value. A higher value here has no effect.</string>
     <string name="pref_title_max_daily_multiplier">Max daily safety multiplier</string>
     <string name="openapsama_max_daily_safety_multiplier_summary">Default value: 3. This is a key OpenAPS safety cap. What this does is limit your basals to be 3x your biggest basal rate. You likely will not need to change this, but you should be aware that’s what is discussed about “3x max daily; 4x current” for safety caps.</string>
     <string name="pref_title_current_basal_multiplier">Current basal safety multiplier</string>
