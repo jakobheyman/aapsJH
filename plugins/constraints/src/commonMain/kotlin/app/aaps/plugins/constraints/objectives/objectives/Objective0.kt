@@ -6,11 +6,9 @@ import app.aaps.core.interfaces.iob.IobCobCalculator
 import app.aaps.core.interfaces.plugin.ActivePlugin
 import app.aaps.core.interfaces.plugin.PluginBase
 import app.aaps.core.interfaces.protection.PasswordCheck
-import app.aaps.core.interfaces.pump.VirtualPump
 import app.aaps.core.interfaces.resources.TextResolver
 import app.aaps.core.interfaces.sync.Tidepool
 import app.aaps.core.interfaces.utils.DateUtil
-import app.aaps.core.keys.BooleanKey
 import app.aaps.core.keys.BooleanNonKey
 import app.aaps.core.keys.StringKey
 import app.aaps.core.keys.interfaces.Preferences
@@ -35,7 +33,6 @@ class Objective0(
     durationText: DurationText,
     dateUtil: DateUtil,
     private val activePlugin: ActivePlugin,
-    private val virtualPumpPlugin: VirtualPump,
     private val persistenceLayer: PersistenceLayer,
     private val loop: Loop,
     private val iobCobCalculator: IobCobCalculator,
@@ -55,17 +52,6 @@ class Objective0(
             override suspend fun isCompleted(): Boolean {
                 return true
                 //return activePlugin.firstActiveSync?.hasWritePermission == true || tidepoolPlugin?.hasWritePermission == true
-            }
-        })
-        tasks.add(object : Task(this, CoreUiStrings.virtualpump_uploadstatus_title) {
-            override suspend fun isCompleted(): Boolean {
-                return true
-                //return preferences.get(BooleanKey.VirtualPumpStatusUpload) || tidepoolPlugin?.hasWritePermission == true
-            }
-
-            override fun shouldBeIgnored(): Boolean {
-                return true
-                //return !(virtualPumpPlugin as PluginBase).isEnabled()
             }
         })
         tasks.add(
